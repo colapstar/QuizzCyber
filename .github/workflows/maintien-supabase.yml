@@ -1,10 +1,11 @@
 name: Maintien en éveil de Supabase
 
-# Le projet Supabase gratuit est mis en pause après 7 jours sans requête.
-# Ce workflow interroge la base tous les 3 jours pour l'éviter.
+# Le projet Supabase gratuit est mis en pause s'il a trop peu d'activité sur une semaine.
+# Supabase recommande « quelques requêtes à la base chaque jour » : ce workflow
+# interroge la base 4 fois par jour (toutes les 6 heures).
 on:
   schedule:
-    - cron: '23 6 */3 * *'
+    - cron: '23 */6 * * *'
   workflow_dispatch:
 
 jobs:
@@ -21,10 +22,27 @@ jobs:
             "$SUPABASE_URL/rest/v1/rpc/lister_joueurs" \
             -H "apikey: $SUPABASE_KEY" \
             -H "Content-Type: application/json" \
-            -d '{}')
+            -d '{}') || err=$?
+          if [ -n "$err" ]; then
+            echo "::error::Erreur réseau curl $err (6 = adresse du projet introuvable : projet en pause ou supprimé). Vérifiez le projet dans le tableau de bord Supabase."
+            exit 1
+          fi
           echo "Code HTTP : $code"
           if [ "$code" != "200" ]; then
-            echo "La base ne répond pas : le projet est peut-être déjà en pause. Relancez-le depuis le tableau de bord Supabase (Restore project)."
+            echo "::error::La base répond avec le code $code. Vérifiez le projet dans le tableau de bord Supabase."
+            cat reponse.json
             exit 1
           fi
           echo "Base active, $(grep -o '"pseudo"' reponse.json | wc -l) joueur(s)."
+          # Écriture : met à jour la ligne de la table battement (activité en écriture)
+          code=$(curl -s -o battement.json -w '%{http_code}' -X POST \
+            "$SUPABASE_URL/rest/v1/rpc/battement" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{}') || true
+          if [ "$code" != "200" ]; then
+            echo "::error::Écriture du battement refusée (code $code). Exécutez la partie « battement » de supabase.sql dans Supabase."
+            cat battement.json
+            exit 1
+          fi
+          echo "Battement enregistré : $(cat battement.json)"
